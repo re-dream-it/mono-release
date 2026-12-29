@@ -143,3 +143,25 @@ func TestPatternNormalization(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidReleaseSettings(t *testing.T) {
+	const base = "components: {app: {paths: [app]}}\n"
+	for input, want := range map[string]string{
+		base + "initial_version: v1.2":                                                  "initial_version",
+		base + "initial_version: 1.2.3-beta":                                            "initial_version",
+		base + "initial_version: 1.2.3+build":                                           "initial_version",
+		base + "branches: [{name: main}, {name: main}]":                                 "duplicate branch",
+		base + "branches: [{name: '['}]":                                                "invalid pattern",
+		"components: {app: {paths: ['[']}}":                                             "invalid pattern",
+		"components: {'': {paths: [app]}}":                                              "invalid name",
+		"components: {'a..b': {paths: [app]}}":                                          "invalid name",
+		base + "umbrellas: {'bad:name': {all: true}}":                                   "invalid name",
+		"components: {app: {paths: [app], depends_on: [lib,lib]}, lib: {paths: [lib]}}": "duplicate dependency",
+		base + "umbrellas: {all: {members: [app,app]}}":                                 "duplicate member",
+		base + "notes: [{for: '*', file: '{name}.md'}, {for: app, file: app.md}]":       "duplicate output",
+	} {
+		if _, err := Parse([]byte(input)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q, got %v", input, want, err)
+		}
+	}
+}

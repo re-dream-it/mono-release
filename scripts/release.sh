@@ -65,6 +65,15 @@ fi
 echo "== release"
 $BIN release "${flags[@]}"
 
+# Resolve the stable component version before the changelog commit moves HEAD.
+if $ARTIFACTS; then
+  released_version=$($BIN version monorelease)
+  if [[ "$(git rev-parse "refs/tags/monorelease@$released_version^{commit}")" != "$(git rev-parse HEAD)" ]]; then
+    echo "expected monorelease@$released_version on the released commit" >&2
+    exit 1
+  fi
+fi
+
 # CHANGELOG.md was regenerated from the tags; commit it. [skip release]: it must not cause another release.
 if ! git diff --quiet -- CHANGELOG.md 2>/dev/null || [[ -n "$(git ls-files --others --exclude-standard -- CHANGELOG.md)" ]]; then
   git add CHANGELOG.md
@@ -76,7 +85,7 @@ fi
 $ARTIFACTS || exit 0
 
 # the binaries and the image of the version that was just tagged, attached to its GitHub release
-build_flags=()
+build_flags=(--version "$released_version")
 have_gh=false
 if command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
   have_gh=true

@@ -92,7 +92,7 @@ The configuration lives in `mono-release.yaml` in the repository root (override 
 
 | Key | Description |
 |---|---|
-| `initial_version` | Version of a component's first release. Default `1.0.0`. |
+| `initial_version` | First release version in `MAJOR.MINOR.PATCH` format. Default `1.0.0`. |
 | `releases` | For which tags a GitHub/GitLab release is created on `release --push`: `umbrella`, `components`, `all` or `none`. Default: `umbrella` if the config has umbrellas, otherwise nothing. |
 | `repository_url` | Web URL of the repository for links in the notes, for example `https://github.com/acme/mono`. Derived from the remote when omitted. |
 | `notes[].for` | Component or umbrella the notes are generated for, or `*` for all of them. |
@@ -128,13 +128,15 @@ monorelease notes [name] [ver]           release notes; without a name writes th
 monorelease completion <shell>           shell completion script (bash, zsh, fish)
 ```
 
+Run `monorelease validate` to check the configuration without Git history. All commands loading the config check tag names, branch and path patterns, duplicate branches, dependencies, umbrella members and duplicate notes templates after expanding `{name}`.
+
 Flags:
 
 | Flag | Meaning |
 |---|---|
 | `-v`, `--version` | print the version of monorelease itself and exit |
-| `-c <file>` | config path (default `mono-release.yaml`) |
-| `-C <dir>` | repository directory (default `.`) |
+| `-c <file>` | explicit path relative to the caller’s working directory, or an absolute path |
+| `-C <dir>` | repository directory (default `.`), also used to find `mono-release.yaml` or the legacy `semver.yaml` when `-c` is omitted |
 | `--branch <name>` | branch to work from (default: `$CI_COMMIT_BRANCH`, else the checked-out branch) |
 | `--ref <ref>` | read this branch, tag or commit instead of the checked-out one (not for `release`) |
 | `--json` | JSON output |
@@ -329,7 +331,7 @@ go build ./...
 go test ./...
 ```
 
-Tests run against real temporary git repositories. Set `MONO_RELEASE_TRACE=1` to see the git calls the tool makes. `make build` builds `./monorelease` with the version from the nearest tag; `make test` runs vet and the tests.
+Tests run against real temporary git repositories. `make test` also checks the release script against a local remote with uploads and artifact building stubbed out. `make bench` measures history range construction with cached commits and planning with synthetic histories. It reports allocations per operation and excludes Git subprocesses. Set `MONO_RELEASE_TRACE=1` to see the git calls the tool makes. `make build` builds `./monorelease` with the version from the nearest tag; `make test` runs vet and the tests.
 
 ## Releasing
 
@@ -365,6 +367,8 @@ gh auth refresh -h github.com -s write:packages
 ```
 
 Without the scope the image is skipped with a warning and the rest of the release goes on. A package that is published for the first time is private by default; make it public once in the package settings on GitHub if the image should be pullable by everyone. Use `--image NAME` to push to another registry (after `docker login`) and `--no-image` to skip the image.
+
+The release script passes the exact released version to the build. Standalone builds default to the latest stable version reachable from HEAD. Use `--version` for a pre-release or a specific tag.
 
 Other options: `scripts/release.sh --no-artifacts` to only tag and push; `scripts/build-release.sh --version 0.2.0` for an older release, `--push NAME` to publish the image of a release that is already tagged, and `--snapshot` to try the build on the working tree. The scripts need Go, `git`, `tar`, `zip` and, for the image, Docker.
 

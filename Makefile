@@ -2,7 +2,7 @@
 VERSION ?= $(shell git describe --tags --match 'monorelease@[0-9]*' --dirty 2>/dev/null | sed 's/^monorelease@//')
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build test release dist clean
+.PHONY: build bench test release dist clean
 
 build:
 	go build -trimpath -ldflags "$(LDFLAGS)" -o monorelease ./cmd/monorelease
@@ -10,6 +10,10 @@ build:
 test:
 	go vet ./...
 	go test ./...
+	bash scripts/release_test.sh
+
+bench:
+	go test -run "^$$" -bench . -benchmem ./internal/git ./internal/planner
 
 # tag the next version, update CHANGELOG.md, push and create the GitHub release
 release:

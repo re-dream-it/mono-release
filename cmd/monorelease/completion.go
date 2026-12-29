@@ -7,7 +7,7 @@ import (
 
 // commands and flags offered by the completion scripts
 var (
-	commandList = "plan release version manifest changed explain notes completion help"
+	commandList = "validate plan release version manifest changed explain notes completion help"
 	flagList    = "-c -C --branch --ref --json --stable --component --push --remote --force --base --with-dependents --write --all --no-notes --no-releases"
 )
 
@@ -62,6 +62,7 @@ var zshCompletion = `#compdef monorelease
 _monorelease() {
   local -a commands names
   commands=(
+    'validate:check the configuration'
     'plan:show what would be released'
     'release:create tags (and releases with --push)'
     'version:latest released version'
@@ -99,6 +100,7 @@ fi
 
 var fishCompletion = `# fish completion for monorelease. Load it with:  monorelease completion fish | source
 complete -c monorelease -f
+complete -c monorelease -n '__fish_use_subcommand' -a 'validate' -d 'Check the configuration'
 complete -c monorelease -n '__fish_use_subcommand' -a 'plan' -d 'show what would be released'
 complete -c monorelease -n '__fish_use_subcommand' -a 'release' -d 'create tags (and releases with --push)'
 complete -c monorelease -n '__fish_use_subcommand' -a 'version' -d 'latest released version'

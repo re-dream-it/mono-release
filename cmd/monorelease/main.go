@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/re-dream-it/mono-release/internal/commits"
@@ -16,6 +17,7 @@ import (
 const usage = `usage: monorelease <command> [args] [flags]
 
 commands:
+  validate                     check the configuration without reading Git history
   plan                         show which components will be released and their next versions
   release                      create tags for the plan (--push to push them, and to create GitHub/GitLab releases)
   version [name]               latest released version: of one component or umbrella, or of all of them
@@ -27,7 +29,7 @@ commands:
 
 flags:
   -v, --version      print the version of monorelease
-  -c <file>          config path (default mono-release.yaml)
+  -c <file>          config path relative to the caller (default: mono-release.yaml in -C)
   -C <dir>           repository directory (default .)
   --branch <name>    branch to work from (default: $CI_COMMIT_BRANCH, else the checked-out branch)
   --ref <ref>        read this branch, tag or commit instead of the checked-out one (not for release)
@@ -64,18 +66,20 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-func main() {
-	if len(os.Args) == 2 && (os.Args[1] == "--version" || os.Args[1] == "-version" || os.Args[1] == "-v") {
+func main() { os.Exit(execute(os.Args)) }
+
+func execute(args []string) int {
+	if len(args) == 2 && (args[1] == "--version" || args[1] == "-version" || args[1] == "-v") {
 		fmt.Println(versionString())
-		return
+		return 0
 	}
-	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "--help" || os.Args[1] == "help" {
+	if len(args) < 2 || args[1] == "-h" || args[1] == "--help" || args[1] == "help" {
 		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+		return 2
 	}
-	cmd := os.Args[1]
+	cmd := args[1]
 	var o options
-	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.StringVar(&o.cfgPath, "c", "", "config path")
 	fs.StringVar(&o.dir, "C", ".", "repository directory")
 	fs.BoolVar(&o.asJSON, "json", false, "JSON output")
@@ -95,9 +99,14 @@ func main() {
 	fs.Var(&o.force, "force", "force a release: name or name=bump")
 
 	// allow flags after positional arguments: "monorelease version orders --json"
-	rest := os.Args[2:]
+	rest := args[2:]
 	for {
-		fs.Parse(rest)
+		if err := fs.Parse(rest); err != nil {
+			if err == flag.ErrHelp {
+				return 0
+			}
+			return 2
+		}
 		if fs.NArg() == 0 {
 			break
 		}
@@ -107,22 +116,25 @@ func main() {
 
 	if err := run(cmd, o); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 // configPath picks the config file: the -c flag, else mono-release.yaml, else the legacy semver.yaml.
-func configPath(flagValue string) string {
+func configPath(dir, flagValue string) string {
 	if flagValue != "" {
 		return flagValue
 	}
-	if _, err := os.Stat("mono-release.yaml"); err != nil {
-		if _, err := os.Stat("semver.yaml"); err == nil {
+	primary := filepath.Join(dir, "mono-release.yaml")
+	if _, err := os.Stat(primary); os.IsNotExist(err) {
+		legacy := filepath.Join(dir, "semver.yaml")
+		if _, err := os.Stat(legacy); err == nil {
 			fmt.Fprintln(os.Stderr, "warning: using legacy semver.yaml; rename it to mono-release.yaml")
-			return "semver.yaml"
+			return legacy
 		}
 	}
-	return "mono-release.yaml"
+	return primary
 }
 
 // parseForce turns "--force orders" / "--force orders=minor" into a map.
@@ -168,7 +180,7 @@ func refBranch(ref string) string {
 // Commands that only read (changed, notes) must work on any branch, such as a merge request's feature
 // branch, so for them an unlisted branch is not an error: they fall back to stable.
 func setup(cmd string, o options) (*config.Config, *git.CLI, planner.Options, error) {
-	cfg, err := config.Load(configPath(o.cfgPath))
+	cfg, err := config.Load(configPath(o.dir, o.cfgPath))
 	if err != nil {
 		return nil, nil, planner.Options{}, err
 	}
@@ -232,10 +244,17 @@ func run(cmd string, o options) error {
 	switch cmd {
 	case "completion":
 		return cmdCompletion(o.args)
-	case "__names": // used by the completion scripts
-		cfg, err := config.Load(configPath(o.cfgPath))
+	case "validate", "__names":
+		if len(o.args) > 0 {
+			return fmt.Errorf("%s takes no arguments", cmd)
+		}
+		cfg, err := config.Load(configPath(o.dir, o.cfgPath))
 		if err != nil {
 			return err
+		}
+		if cmd == "validate" {
+			fmt.Println("configuration valid")
+			return nil
 		}
 		for _, n := range append(cfg.Names(), cfg.UmbrellaNames()...) {
 			fmt.Println(n)

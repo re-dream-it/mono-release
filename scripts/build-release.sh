@@ -12,7 +12,7 @@
 # artifacts are exactly what was released. scripts/release.sh runs it for you; to run it yourself after
 # a release, add --upload to attach the files to the GitHub release (it is created if it does not exist).
 #
-#   scripts/build-release.sh                       latest release tag
+#   scripts/build-release.sh                       latest stable tag reachable from HEAD
 #   scripts/build-release.sh --version 0.2.0       a specific release
 #   scripts/build-release.sh --snapshot            the current working tree, version "snapshot" (to try the build)
 #   scripts/build-release.sh --upload              also upload the files to the GitHub release (needs `gh auth login`)
@@ -84,13 +84,13 @@ if $SNAPSHOT; then
   done | tar -C "$ROOT" --null -T - -cf - | tar -C "$SRC" -xf -
 else
   if [[ -z "$VERSION" ]]; then
-    VERSION=$(git tag --list 'monorelease@[0-9]*' --sort=-v:refname | head -n1 | sed 's/^monorelease@//')
+    VERSION=$(go run ./cmd/monorelease version monorelease --branch main)
   fi
   [[ -n "$VERSION" ]] || { echo "no monorelease@* tag found: release first (scripts/release.sh), or use --snapshot" >&2; exit 1; }
   TAG="monorelease@$VERSION"
   git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || { echo "tag $TAG does not exist" >&2; exit 1; }
   echo "== sources: tag $TAG ($(git rev-parse --short "$TAG^{commit}"))"
-  git archive "$TAG" | tar -C "$SRC" -xf -
+  git archive "refs/tags/$TAG" | tar -C "$SRC" -xf -
 fi
 LDFLAGS="-s -w -X main.version=${VERSION}"
 

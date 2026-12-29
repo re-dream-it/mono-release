@@ -8,7 +8,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/bmatcuk/doublestar/v4"
 	"gopkg.in/yaml.v3"
 
@@ -139,7 +141,18 @@ func (c *Config) Names() []string {
 	return names
 }
 
+// Names become the first part of a Git tag and a field in a manifest.
+func validName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "-") &&
+		!strings.Contains(name, "..") && !strings.ContainsAny(name, "@ /~^:?*[\\") &&
+		!strings.ContainsFunc(name, func(r rune) bool { return r < 32 || r == 127 || unicode.IsSpace(r) })
+}
+
 func (c *Config) validate() error {
+	v, err := semver.StrictNewVersion(c.InitialVersion)
+	if err != nil || v.Prerelease() != "" || v.Metadata() != "" {
+		return fmt.Errorf("initial_version must be MAJOR.MINOR.PATCH, got %q", c.InitialVersion)
+	}
 	if len(c.Components) == 0 {
 		return fmt.Errorf("config: no components defined")
 	}
@@ -150,8 +163,8 @@ func (c *Config) validate() error {
 	}
 	for _, name := range c.Names() {
 		comp := c.Components[name]
-		if strings.ContainsAny(name, "@ /\t") {
-			return fmt.Errorf("component %q: name must not contain '@', '/' or whitespace", name)
+		if !validName(name) {
+			return fmt.Errorf("component %q: invalid name for a release tag", name)
 		}
 		if len(comp.Paths) == 0 {
 			return fmt.Errorf("component %q: paths must not be empty", name)
@@ -161,7 +174,12 @@ func (c *Config) validate() error {
 		default:
 			return fmt.Errorf("component %q: cascade must be patch, minor or none", name)
 		}
+		deps := map[string]bool{}
 		for _, d := range comp.DependsOn {
+			if deps[d] {
+				return fmt.Errorf("component %q: duplicate dependency %q", name, d)
+			}
+			deps[d] = true
 			if _, ok := c.Components[d]; !ok {
 				return fmt.Errorf("component %q: unknown dependency %q", name, d)
 			}
@@ -170,7 +188,15 @@ func (c *Config) validate() error {
 			}
 		}
 	}
+	branches := map[string]bool{}
 	for i, b := range c.Branches {
+		if branches[b.Name] {
+			return fmt.Errorf("branches[%d]: duplicate branch %q", i, b.Name)
+		}
+		branches[b.Name] = true
+		if !doublestar.ValidatePattern(b.Name) {
+			return fmt.Errorf("branches[%d]: invalid pattern %q", i, b.Name)
+		}
 		if b.Name == "" {
 			return fmt.Errorf("branches[%d]: name must not be empty", i)
 		}
@@ -181,12 +207,9 @@ func (c *Config) validate() error {
 	if _, err := graph.Topo(c.Deps()); err != nil {
 		return err
 	}
-	if err := c.validateNotes(); err != nil {
-		return err
-	}
 	for name, u := range c.Umbrellas {
-		if strings.ContainsAny(name, "@ /\t") {
-			return fmt.Errorf("umbrella %q: name must not contain '@', '/' or whitespace", name)
+		if !validName(name) {
+			return fmt.Errorf("umbrella %q: invalid name for a release tag", name)
 		}
 		if _, clash := c.Components[name]; clash {
 			return fmt.Errorf("umbrella %q: name clashes with a component", name)
@@ -197,13 +220,18 @@ func (c *Config) validate() error {
 		if !u.All && len(u.Members) == 0 {
 			return fmt.Errorf("umbrella %q: members must not be empty (or set all: true)", name)
 		}
+		members := map[string]bool{}
 		for _, m := range u.Members {
+			if members[m] {
+				return fmt.Errorf("umbrella %q: duplicate member %q", name, m)
+			}
+			members[m] = true
 			if _, ok := c.Components[m]; !ok {
 				return fmt.Errorf("umbrella %q: unknown member %q", name, m)
 			}
 		}
 	}
-	return nil
+	return c.validateNotes()
 }
 
 // Deps returns the dependency map (component -> its dependencies).
@@ -270,6 +298,7 @@ func (c *Config) ReleaseTargets() (umbrellas, components bool) {
 }
 
 func (c *Config) validateNotes() error {
+	outputs := map[string]int{}
 	for i, n := range c.Notes {
 		where := fmt.Sprintf("notes[%d]", i)
 		if n.For != "*" {
@@ -282,7 +311,7 @@ func (c *Config) validateNotes() error {
 		if n.File == "" {
 			return fmt.Errorf("%s: file must not be empty", where)
 		}
-		if path.IsAbs(n.File) || n.File != path.Clean(n.File) || strings.HasPrefix(n.File, "..") {
+		if n.File == "." || strings.Contains(n.File, "\\") || path.IsAbs(n.File) || n.File != path.Clean(n.File) || strings.HasPrefix(n.File, "..") {
 			return fmt.Errorf("%s: file %q must be a clean relative path inside the repository", where, n.File)
 		}
 		switch n.History {
@@ -292,6 +321,17 @@ func (c *Config) validateNotes() error {
 		}
 		if n.For == "*" && !strings.Contains(n.File, "{name}") {
 			return fmt.Errorf("%s: file must contain {name} when for is \"*\"", where)
+		}
+		targets := []string{n.For}
+		if n.For == "*" {
+			targets = append(c.Names(), c.UmbrellaNames()...)
+		}
+		for _, target := range targets {
+			file := strings.ReplaceAll(n.File, "{name}", target)
+			if prev, ok := outputs[file]; ok {
+				return fmt.Errorf("%s: duplicate output %q also used in notes[%d]", where, file, prev)
+			}
+			outputs[file] = i
 		}
 		if n.History == "all" && strings.Contains(n.File, "{version}") {
 			return fmt.Errorf("%s: file must not contain {version} when history is all", where)
@@ -317,6 +357,9 @@ func (c *Config) normalizePatterns() error {
 				}
 				if p == "" || p == "." {
 					return fmt.Errorf("component %q: empty pattern %q", name, (*list)[i])
+				}
+				if !doublestar.ValidatePattern(p) {
+					return fmt.Errorf("component %q: invalid pattern %q", name, p)
 				}
 				(*list)[i] = p
 			}
