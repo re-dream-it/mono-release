@@ -1,5 +1,13 @@
 # monorelease changelog
 
+## monorelease 0.3.0 (2026-12-29)
+
+**Features**
+
+- add support for libraries in configuration, enhance validation, and improve CLI tests ([96e41d5](https://github.com/re-dream-it/mono-release/commit/96e41d5f64c8b6558591f3d7b1e43e8525d62160))
+
+[Full diff](https://github.com/re-dream-it/mono-release/compare/monorelease@0.2.0...monorelease@0.3.0)
+
 ## monorelease 0.2.0 (2026-12-29)
 
 **Features**
