@@ -639,3 +639,59 @@ func TestMergeCommitsAreNotCounted(t *testing.T) {
 		t.Errorf("explain must not list the merge commit, got %d", n)
 	}
 }
+
+func TestLibraryCascade(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+libraries:
+  core: {paths: [./shared], exclude: [shared/docs], scopes: [util]}
+  sdk: {paths: [sdk], depends_on: [core]}
+components:
+  a: {paths: [a], depends_on: [sdk,core]}
+  b: {paths: [b], depends_on: [core], cascade: minor}
+  c: {paths: [c], depends_on: [a]}
+  muted: {paths: [muted], depends_on: [core], cascade: none}
+  new: {paths: [new], depends_on: [core]}
+umbrellas: {suite: {all: true}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := fake{versions: map[string]string{"a": "1.0.0", "b": "1.0.0", "c": "1.0.0", "muted": "1.0.0"}}
+	for _, tc := range []struct{ subject, path, want string }{
+		{"feat!: api", "shared/code", "1.0.1"},
+		{"fix(util): alias", "other", "1.0.1"},
+		{"feat(core): scope", "other", "1.0.1"},
+		{"fix: ignored [skip release]", "shared/code", ""},
+		{"docs: readme", "shared/code", ""},
+		{"fix: excluded", "shared/docs/file", ""},
+		{"fix: unrelated", "elsewhere", ""},
+	} {
+		r.commits = []git.Commit{{SHA: "1", Subject: tc.subject, Files: []string{tc.path}}}
+		p, err := Build(cfg, r, Options{Explain: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.want == "" {
+			if len(p.Releases)+len(p.Umbrellas) != 0 {
+				t.Errorf("%s: %+v", tc.subject, p)
+			}
+			continue
+		}
+		if len(p.Releases) != 3 || p.Releases[0].Next != tc.want || p.Releases[1].Next != "1.1.0" || p.Releases[2].Next != "1.0.1" || !reflect.DeepEqual(p.Details["a"].CascadeFrom, []string{"core"}) {
+			t.Fatalf("%s: %+v", tc.subject, p)
+		}
+		if len(p.Umbrellas) != 1 || len(p.Umbrellas[0].Members) != 4 {
+			t.Fatal(p.Umbrellas)
+		}
+	}
+	r.commits = []git.Commit{{Subject: "feat!: both", Files: []string{"a/file", "shared/file"}}}
+	p, err := Build(cfg, r, Options{})
+	if err != nil || len(p.Releases) != 3 || p.Releases[0].Next != "2.0.0" {
+		t.Fatalf("own major: %+v %v", p, err)
+	}
+	r.changed = map[string][]string{"main": {"shared/file"}}
+	got, err := Changed(cfg, r, ChangedOptions{Base: "main", WithDependents: true})
+	if err != nil || strings.Join(got, ",") != "a,b,c,muted,new" {
+		t.Fatalf("changed: %v %v", got, err)
+	}
+}

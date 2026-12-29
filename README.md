@@ -102,7 +102,8 @@ The configuration lives in `mono-release.yaml` in the repository root (override 
 | `branches[].prerelease` | Pre-release channel of the branch (`beta`, `rc`, ...). Empty or omitted means stable releases. |
 | `components.<name>.paths` | Glob patterns of the files that belong to the component. A component may span several directories. A pattern that names a directory (`services/orders` or `services/orders/`) covers everything inside it. Required. |
 | `components.<name>.exclude` | Glob patterns of files that do not count as a change of the component. |
-| `components.<name>.depends_on` | Components this one depends on. Releasing a dependency also releases this component. |
+| `components.<name>.depends_on` | Versioned components or unversioned libraries that this component depends on. |
+| `libraries.<name>` | Unversioned dependency with `paths`, optional `exclude`, `scopes` and `depends_on` (other libraries only). |
 | `components.<name>.cascade` | Bump applied when a dependency is released: `patch` (default), `minor` or `none`. |
 | `components.<name>.scopes` | Extra Conventional Commit scopes that point at this component, besides its own name. |
 | `umbrellas.<name>.members` | Components that belong to the umbrella. |
@@ -169,6 +170,38 @@ monorelease manifest platform --component orders   # orders' version in the late
 On a pre-release branch the pre-release versions are shown (`1.5.0-beta.2`), on a stable branch only stable ones. `--stable` always gives stable versions. A component without releases is printed as `(none)` in the list and makes `version <name>` exit with status 1. The manifest is stored in the message of the umbrella's tag, so `manifest` works for tags created by `monorelease release`.
 
 `release --push` pushes all new tags in a single atomic push. If the tags cannot be pushed (a protected tag, a rejected push, another run that released first), the tags created locally are removed again, so a retry plans the same release instead of believing it was already done.
+
+### Shared libraries without tags
+
+Use `libraries` for shared code that ships inside services and has no independent version.
+
+```yaml
+libraries:
+  common:
+    paths: [libs/common/**]
+    exclude: [libs/common/docs/**]
+  sdk:
+    paths: [libs/sdk/**]
+    depends_on: [common]
+
+components:
+  orders:
+    paths: [services/orders/**]
+    depends_on: [sdk]
+  billing:
+    paths: [services/billing/**]
+    depends_on: [common]
+    cascade: minor
+
+umbrellas:
+  platform: {all: true}
+```
+
+A `feat: improve cache` in `libs/common/` bumps an existing `orders@1.2.0` to `1.2.1` through `sdk` and `billing@2.0.0` to `2.1.0`. Only services and the umbrella receive tags. Libraries never appear in manifests or get their own release notes.
+
+Each service counts library changes since its own latest tag on the selected channel. A significant commit (including a matching library scope) triggers the service's cascade rule once, even through multiple paths. A direct change can still require a higher bump. As with other cascades, `cascade: none`, skipped commits and services without a first release do not trigger a library bump. Use `--force orders` to bootstrap a service.
+
+`explain orders` names the changed library. Service notes include matching library commits. Both forms of `changed` include consumers of changed library files, even for documentation-only changes outside excluded paths or when cascading is disabled. Add `--with-dependents` to include downstream versioned components.
 
 ### What changed (for CI)
 

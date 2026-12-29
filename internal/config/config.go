@@ -29,6 +29,7 @@ type Config struct {
 	Notes []NotesEntry `yaml:"notes"`
 	// Branches maps release branches to channels. Empty means every branch releases stable versions.
 	Branches   []Branch             `yaml:"branches"`
+	Libraries  map[string]Component `yaml:"libraries"`
 	Components map[string]Component `yaml:"components"`
 	Umbrellas  map[string]Umbrella  `yaml:"umbrellas"`
 }
@@ -161,30 +162,45 @@ func (c *Config) validate() error {
 	default:
 		return fmt.Errorf("releases must be umbrella, components, all or none, got %q", c.Releases)
 	}
-	for _, name := range c.Names() {
-		comp := c.Components[name]
+	for _, name := range c.nodeNames() {
+		comp, lib := c.Libraries[name]
+		kind := "component"
+		if lib {
+			kind = "library"
+			if _, ok := c.Components[name]; ok {
+				return fmt.Errorf("library %q clashes with a component", name)
+			}
+			if comp.Cascade != "" {
+				return fmt.Errorf("library %q: cascade belongs on the consuming component", name)
+			}
+		} else {
+			comp = c.Components[name]
+		}
 		if !validName(name) {
-			return fmt.Errorf("component %q: invalid name for a release tag", name)
+			return fmt.Errorf("%s %q: invalid name for a release tag", kind, name)
 		}
 		if len(comp.Paths) == 0 {
-			return fmt.Errorf("component %q: paths must not be empty", name)
+			return fmt.Errorf("%s %q: paths must not be empty", kind, name)
 		}
 		switch comp.Cascade {
 		case "", "patch", "minor", "none":
 		default:
-			return fmt.Errorf("component %q: cascade must be patch, minor or none", name)
+			return fmt.Errorf("%s %q: cascade must be patch, minor or none", kind, name)
 		}
 		deps := map[string]bool{}
 		for _, d := range comp.DependsOn {
 			if deps[d] {
-				return fmt.Errorf("component %q: duplicate dependency %q", name, d)
+				return fmt.Errorf("%s %q: duplicate dependency %q", kind, name, d)
 			}
 			deps[d] = true
-			if _, ok := c.Components[d]; !ok {
-				return fmt.Errorf("component %q: unknown dependency %q", name, d)
+			_, isLibrary := c.Libraries[d]
+			if _, ok := c.Components[d]; lib && ok {
+				return fmt.Errorf("library %q: dependency %q must be a library", name, d)
+			} else if !ok && !isLibrary {
+				return fmt.Errorf("%s %q: unknown dependency %q", kind, name, d)
 			}
 			if d == name {
-				return fmt.Errorf("component %q: depends on itself", name)
+				return fmt.Errorf("%s %q: depends on itself", kind, name)
 			}
 		}
 	}
@@ -211,6 +227,9 @@ func (c *Config) validate() error {
 		if !validName(name) {
 			return fmt.Errorf("umbrella %q: invalid name for a release tag", name)
 		}
+		if _, clash := c.Libraries[name]; clash {
+			return fmt.Errorf("umbrella %q clashes with a library", name)
+		}
 		if _, clash := c.Components[name]; clash {
 			return fmt.Errorf("umbrella %q: name clashes with a component", name)
 		}
@@ -234,11 +253,50 @@ func (c *Config) validate() error {
 	return c.validateNotes()
 }
 
-// Deps returns the dependency map (component -> its dependencies).
+func (c *Config) nodeNames() []string {
+	names := c.Names()
+	for n := range c.Libraries {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// LibraryDeps follows only unversioned edges. A versioned dependency
+// has its own release boundary and propagates through the normal cascade.
+func (c *Config) LibraryDeps(component string) []string {
+	if len(c.Libraries) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	var names []string
+	var visit func(string)
+	visit = func(n string) {
+		lib, ok := c.Libraries[n]
+		if !ok || seen[n] {
+			return
+		}
+		seen[n] = true
+		names = append(names, n)
+		for _, dep := range lib.DependsOn {
+			visit(dep)
+		}
+	}
+	for _, dep := range c.Components[component].DependsOn {
+		visit(dep)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Deps includes both versioned components and unversioned libraries.
 func (c *Config) Deps() map[string][]string {
 	m := make(map[string][]string, len(c.Components))
 	for n, comp := range c.Components {
 		m[n] = comp.DependsOn
+	}
+	for n, lib := range c.Libraries {
+		m[n] = lib.DependsOn
 	}
 	return m
 }
@@ -268,7 +326,10 @@ func (c *Config) TagPrefix(name string) string {
 
 // ScopeMatches reports whether one of the commit scopes points at the component: its own name or an alias.
 func (c *Config) ScopeMatches(component string, scopes []string) bool {
-	comp := c.Components[component]
+	comp, ok := c.Components[component]
+	if !ok {
+		comp = c.Libraries[component]
+	}
 	for _, sc := range scopes {
 		if sc == component {
 			return true
@@ -344,27 +405,29 @@ func (c *Config) validateNotes() error {
 // "./services/orders/**" is the same as "services/orders/**". Patterns are relative to the repository
 // root, so an absolute pattern or one that climbs out of it can never match and is rejected.
 func (c *Config) normalizePatterns() error {
-	for _, name := range c.Names() {
-		comp := c.Components[name]
-		for _, list := range []*[]string{&comp.Paths, &comp.Exclude} {
-			for i, p := range *list {
+	for _, name := range c.nodeNames() {
+		comp, ok := c.Components[name]
+		if !ok {
+			comp = c.Libraries[name]
+		}
+		for _, list := range [][]string{comp.Paths, comp.Exclude} {
+			for i, p := range list {
 				p = strings.TrimSpace(p)
 				for strings.HasPrefix(p, "./") {
 					p = strings.TrimPrefix(p, "./")
 				}
 				if strings.HasPrefix(p, "/") || p == ".." || strings.HasPrefix(p, "../") || strings.Contains(p, "/../") {
-					return fmt.Errorf("component %q: pattern %q must be relative to the repository root", name, (*list)[i])
+					return fmt.Errorf("component or library %q: pattern %q must be relative to the repository root", name, list[i])
 				}
 				if p == "" || p == "." {
-					return fmt.Errorf("component %q: empty pattern %q", name, (*list)[i])
+					return fmt.Errorf("component or library %q: empty pattern %q", name, list[i])
 				}
 				if !doublestar.ValidatePattern(p) {
-					return fmt.Errorf("component %q: invalid pattern %q", name, p)
+					return fmt.Errorf("component or library %q: invalid pattern %q", name, p)
 				}
-				(*list)[i] = p
+				list[i] = p
 			}
 		}
-		c.Components[name] = comp
 	}
 	return nil
 }

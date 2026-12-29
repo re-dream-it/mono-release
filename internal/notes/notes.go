@@ -273,13 +273,14 @@ type entry struct {
 
 // groups turns the commits relevant to a component into grouped Markdown lists.
 func (g *Generator) groups(name string, cs []git.Commit) string {
+	libraries := g.Cfg.LibraryDeps(name)
 	var items []entry
 	for _, c := range cs {
 		if commits.IsMerge(c.Subject) {
 			continue
 		}
 		p := commits.Parse(c.Subject, c.Body)
-		if p.Skip || planner.Relevance(g.Cfg, name, c, p) == "" {
+		if p.Skip || (planner.Relevance(g.Cfg, name, c, p) == "" && len(planner.MatchingLibraries(g.Cfg, libraries, c.Files, p.Scopes)) == 0) {
 			continue
 		}
 		subject := c.Subject

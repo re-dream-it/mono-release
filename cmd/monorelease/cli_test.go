@@ -22,6 +22,8 @@ func gitCmd(t *testing.T, dir string, args ...string) string {
 func newRepo(t *testing.T) string {
 	t.Helper()
 	t.Setenv("CI_COMMIT_BRANCH", "")
+	t.Setenv("MONO_RELEASE_TRACE", "")
+	t.Setenv("SEMVER_TRACE", "")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	d := t.TempDir()
 	gitCmd(t, d, "init", "-q", "-b", "main")
@@ -95,8 +97,6 @@ func invoke(t *testing.T, dir string, code int, args ...string) string {
 
 func TestCLIWorkflow(t *testing.T) {
 	d := newRepo(t)
-	t.Setenv("MONO_RELEASE_TRACE", "")
-	t.Setenv("SEMVER_TRACE", "")
 	put(t, d, "mono-release.yaml", `components:
   app: {paths: [app], depends_on: [lib]}
   lib: {paths: [lib]}
@@ -196,5 +196,68 @@ func TestValidateWithoutGit(t *testing.T) {
 	put(t, d, "mono-release.yaml", "initial_version: invalid\ncomponents: {app: {paths: [app]}}")
 	if !strings.Contains(invoke(t, d, 1, "validate"), "initial_version") {
 		t.Fatal("expected invalid version")
+	}
+}
+
+func TestLibraryPerConsumer(t *testing.T) {
+	d := newRepo(t)
+	put(t, d, "mono-release.yaml", `libraries:
+  common: {paths: [common]}
+components:
+  a: {paths: [a], depends_on: [common]}
+  b: {paths: [b], depends_on: [common]}
+umbrellas: {suite: {all: true}}
+`)
+	gitCmd(t, d, "tag", "b@1.0.0")
+	put(t, d, "common", "new")
+	gitCmd(t, d, "add", "-A")
+	gitCmd(t, d, "commit", "-qm", "feat: shared logic")
+	gitCmd(t, d, "tag", "a@1.0.1")
+	if got := invoke(t, d, 0, "changed"); got != "b" {
+		t.Fatal(got)
+	}
+	if got := invoke(t, d, 0, "explain", "b"); !strings.Contains(got, "cascade: common changed") {
+		t.Fatal(got)
+	}
+	invoke(t, d, 0, "release")
+	if got := gitCmd(t, d, "tag"); got != "a@1.0.1\nb@1.0.0\nb@1.0.1\nsuite@1.0.0" {
+		t.Fatal(got)
+	}
+	if got := invoke(t, d, 0, "manifest", "suite"); got != "a@1.0.1\nb@1.0.1" {
+		t.Fatal(got)
+	}
+	if got := invoke(t, d, 0, "notes", "b"); !strings.Contains(got, "shared logic") {
+		t.Fatal(got)
+	}
+	if got := invoke(t, d, 0, "plan"); got != "nothing to release" {
+		t.Fatal(got)
+	}
+	invoke(t, d, 1, "version", "common")
+	invoke(t, d, 1, "plan", "--force", "common")
+}
+
+func TestLibraryPrereleaseRef(t *testing.T) {
+	d := newRepo(t)
+	put(t, d, "mono-release.yaml", `branches: [{name: main}, {name: beta, prerelease: beta}]
+libraries: {lib: {paths: [lib]}}
+components: {app: {paths: [app], depends_on: [lib]}}
+`)
+	gitCmd(t, d, "add", "mono-release.yaml")
+	gitCmd(t, d, "commit", "-qm", "chore: configure branches")
+	gitCmd(t, d, "branch", "beta")
+	gitCmd(t, d, "commit", "-qm", "chore: stable", "--allow-empty")
+	gitCmd(t, d, "tag", "app@1.0.0")
+	gitCmd(t, d, "switch", "-q", "beta")
+	put(t, d, "lib", "new")
+	gitCmd(t, d, "add", "-A")
+	gitCmd(t, d, "commit", "-qm", "fix: library")
+	gitCmd(t, d, "switch", "-q", "main")
+	if got := invoke(t, d, 0, "plan", "--ref", "beta"); !strings.Contains(got, "1.0.1-beta.1") {
+		t.Fatal(got)
+	}
+	gitCmd(t, d, "switch", "-q", "beta")
+	invoke(t, d, 0, "release")
+	if got := invoke(t, d, 0, "plan"); got != "nothing to release" {
+		t.Fatal(got)
 	}
 }

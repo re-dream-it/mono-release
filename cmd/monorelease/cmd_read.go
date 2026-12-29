@@ -221,7 +221,7 @@ func printExplain(d *planner.Detail) {
 			fmt.Printf("  forced: %s (--force)\n", d.Forced)
 		}
 		if len(d.CascadeFrom) > 0 {
-			fmt.Printf("  cascade: %s released, so this component gets at least %s\n", strings.Join(d.CascadeFrom, ", "), d.CascadeBump)
+			fmt.Printf("  cascade: %s changed, so this component gets at least %s\n", strings.Join(d.CascadeFrom, ", "), d.CascadeBump)
 		}
 	}
 	fmt.Println()

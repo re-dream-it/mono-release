@@ -294,6 +294,18 @@ func Relevance(cfg *config.Config, name string, c git.Commit, p commits.Parsed) 
 	return ""
 }
 
+// MatchingLibraries returns the libraries touched by this change among the
+// consumer's transitive library dependencies. A file diff has no scopes.
+func MatchingLibraries(cfg *config.Config, libraries, files, scopes []string) []string {
+	var matches []string
+	for _, lib := range libraries {
+		if touches(cfg.Libraries[lib], files) || (len(scopes) > 0 && cfg.ScopeMatches(lib, scopes)) {
+			matches = append(matches, lib)
+		}
+	}
+	return matches
+}
+
 // Build computes which components need a release and their next versions.
 func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 	channel := opt.Channel
@@ -346,6 +358,8 @@ func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 		}
 	}
 
+	// Libraries have no tag. Check freshness independently for each consumer.
+	libraryChanges := map[string]map[string]bool{}
 	// 1. direct changes
 	for _, name := range cfg.Names() {
 		st := states[name]
@@ -374,6 +388,7 @@ func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 			}
 		}
 
+		libraries := cfg.LibraryDeps(name)
 		var changes []Change
 		max, freshMax := commits.None, commits.None
 		skipped := 0
@@ -382,11 +397,19 @@ func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 				continue // a merge says nothing about the change; the commits it brings in are counted themselves
 			}
 			p := commits.Parse(c.Subject, c.Body)
+			isFresh := st.pre == nil || fresh[c.SHA]
+			if isFresh && p.Bump != commits.None && !p.Skip {
+				for _, lib := range MatchingLibraries(cfg, libraries, c.Files, p.Scopes) {
+					if libraryChanges[name] == nil {
+						libraryChanges[name] = map[string]bool{}
+					}
+					libraryChanges[name][lib] = true
+				}
+			}
 			via := Relevance(cfg, name, c, p)
 			if via == "" {
 				continue
 			}
-			isFresh := st.pre == nil || fresh[c.SHA]
 			if det != nil {
 				det.Considered = append(det.Considered, Consideration{
 					SHA: c.SHA, Subject: c.Subject, Via: via, Bump: p.Bump.String(), Skipped: p.Skip, Fresh: isFresh})
@@ -436,9 +459,15 @@ func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 		return nil, err
 	}
 	for _, name := range order {
-		comp := cfg.Components[name]
+		comp, ok := cfg.Components[name]
+		if !ok {
+			continue
+		} // libraries never produce releases
 		st := states[name]
 		var from []string
+		for lib := range libraryChanges[name] {
+			from = append(from, lib)
+		}
 		for _, d := range comp.DependsOn {
 			if rels[d] != nil {
 				from = append(from, d)
@@ -451,13 +480,13 @@ func Build(cfg *config.Config, r git.Reader, opt Options) (*Plan, error) {
 		det := details[name]
 		if comp.Cascade == "none" {
 			if det != nil && rels[name] == nil {
-				det.Reason = fmt.Sprintf("%s released, but cascade is none for %s", strings.Join(from, ", "), name)
+				det.Reason = fmt.Sprintf("%s changed, but cascade is none for %s", strings.Join(from, ", "), name)
 			}
 			continue
 		}
 		if st.latest() == nil {
 			if det != nil && rels[name] == nil {
-				det.Reason = fmt.Sprintf("%s released, but %s has never been released, so there is no version to bump", strings.Join(from, ", "), name)
+				det.Reason = fmt.Sprintf("%s changed, but %s has never been released, so there is no version to bump", strings.Join(from, ", "), name)
 			}
 			continue
 		}
@@ -656,7 +685,7 @@ func Changed(cfg *config.Config, r git.Reader, opt ChangedOptions) ([]string, er
 			return nil, err
 		}
 		for _, name := range cfg.Names() {
-			if touches(cfg.Components[name], files) {
+			if touches(cfg.Components[name], files) || len(MatchingLibraries(cfg, cfg.LibraryDeps(name), files, nil)) > 0 {
 				set[name] = true
 			}
 		}
@@ -681,8 +710,10 @@ func Changed(cfg *config.Config, r git.Reader, opt ChangedOptions) ([]string, er
 			if err != nil {
 				return nil, err
 			}
+			libraries := cfg.LibraryDeps(name)
 			for _, c := range cs {
-				if Relevance(cfg, name, c, commits.Parse(c.Subject, c.Body)) != "" {
+				p := commits.Parse(c.Subject, c.Body)
+				if Relevance(cfg, name, c, p) != "" || len(MatchingLibraries(cfg, libraries, c.Files, p.Scopes)) > 0 {
 					set[name] = true
 					break
 				}

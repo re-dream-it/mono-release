@@ -381,7 +381,7 @@ func (g *CLI) LoadHistory(bases []string) error {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out, err := g.run("rev-list", todo[i]+"..HEAD")
+			out, err := g.run("rev-list", todo[i]+".."+g.ref())
 			results[i] = res{strings.Fields(out), err}
 		}(i)
 	}

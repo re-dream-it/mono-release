@@ -165,3 +165,23 @@ func TestInvalidReleaseSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestLibraryValidation(t *testing.T) {
+	const base = "components: {app: {paths: [app]}}\nlibraries: "
+	for y, want := range map[string]string{
+		"{app: {paths: [lib]}}":                                                      "clashes",
+		"{lib: {paths: [lib]}}\numbrellas: {lib: {all: true}}":                       "clashes",
+		"{lib: {paths: [lib]}}\numbrellas: {suite: {members: [lib]}}":                "unknown member",
+		"{lib: {paths: [lib]}}\nnotes: [{for: lib, file: lib.md}]":                   "unknown",
+		"{lib: {paths: [lib], depends_on: [app]}}":                                   "dependency",
+		"{lib: {paths: [lib], depends_on: [missing]}}":                               "dependency",
+		"{lib: {paths: [lib], cascade: minor}}":                                      "cascade",
+		"{lib: {paths: [lib], depends_on: [b]}, b: {paths: [b], depends_on: [lib]}}": "cycle",
+		"{lib: {paths: ['[']}}":                                                      "invalid pattern",
+		"{lib: {}}":                                                                  "paths",
+	} {
+		if _, err := Parse([]byte(base + y)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: want %q, got %v", y, want, err)
+		}
+	}
+}
