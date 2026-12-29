@@ -1,5 +1,13 @@
 # monorelease changelog
 
+## monorelease 0.2.0 (2026-12-29)
+
+**Features**
+
+- add validation command, improve configuration checks, and enhance CLI tests ([84c918a](https://github.com/re-dream-it/mono-release/commit/84c918aa7021e85387a4c042c68a533d4f4cf0a5))
+
+[Full diff](https://github.com/re-dream-it/mono-release/compare/monorelease@0.1.1...monorelease@0.2.0)
+
 ## monorelease 0.1.1 (2026-11-18)
 
 **Bug fixes**
